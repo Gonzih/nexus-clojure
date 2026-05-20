@@ -4,18 +4,11 @@
 ;;; State — defonce so atoms survive (require :reload)
 ;;; ---------------------------------------------------------------------------
 
-(defonce tools
-  "The live tool registry.
-   Shape: {tool-name → {:description str
-                        :handler     (fn [args] result)
-                        :version     int          ; bumped on each modify-tool!
-                        :source      str-or-nil}} ; last source string, for rollback"
-  (atom {}))
+;; Tool registry: {tool-name → {:description str :handler fn :version int :source str-or-nil}}
+(defonce tools (atom {}))
 
-(defonce modification-log
-  "Append-only log of every tool modification.
-   Shape: [{:tool str :source str :version int :ts long}]"
-  (atom []))
+;; Append-only log: [{:tool str :source str :version int :ts long}]
+(defonce modification-log (atom []))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Registry operations
