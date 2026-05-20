@@ -5,6 +5,8 @@
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
             [nexus.tools       :as tools]
             [nexus.self-modify :as sm]
+            [nexus.memory      :as memory]
+            [nexus.planning    :as planning]
             [nexus.repl        :as repl]
             ;; ensure core ns is loaded so register-initial-tools! is defined
             [nexus.core]))
@@ -31,6 +33,8 @@
   ;; Reset shared atom state
   (reset! tools/tools {})
   (reset! tools/modification-log [])
+  (reset! memory/memory {})
+  (reset! planning/plans {})
   ;; Register the built-in tools exactly as core.clj does at startup
   (#'nexus.core/register-initial-tools!)
   ;; Start nREPL on a free port; bind it for potential teardown
@@ -52,9 +56,13 @@
   (let [result (tools/call-tool "list_tools" {})]
     (testing "returns a map"
       (is (map? result)))
-    (testing "all five built-in tools are listed"
-      (doseq [name ["list_tools" "modify_tool" "inspect" "eval_form" "reload_ns"]]
-        (is (contains? result name) (str "missing: " name))))))
+    (testing "all original built-in tools are listed"
+      (doseq [n ["list_tools" "modify_tool" "inspect" "eval_form" "reload_ns"]]
+        (is (contains? result n) (str "missing: " n))))
+    (testing "new built-in tools are listed"
+      (doseq [n ["rollback_tool" "score_tool" "remember" "recall" "forget"
+                 "create_plan" "update_step" "get_plan"]]
+        (is (contains? result n) (str "missing: " n))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Built-in tool: inspect
@@ -159,3 +167,91 @@
       (is (= 1 (count history))))
     (testing "history entry has correct tool name"
       (is (= "counter" (:tool (first history)))))))
+
+;;; ---------------------------------------------------------------------------
+;;; Built-in tool: rollback_tool
+;;; ---------------------------------------------------------------------------
+
+(deftest rollback-tool-reverts-to-previous-version
+  (tools/register-tool! "rev-tool" "reversible" (fn [_] "v0"))
+  (sm/modify-tool! "rev-tool" "(fn [_] \"v1\")")
+  (testing "after modify, tool returns v1"
+    (is (= "v1" (tools/call-tool "rev-tool" {}))))
+  (let [result (tools/call-tool "rollback_tool"
+                                {:tool-name "rev-tool" :version 1})]
+    (testing "rollback returns :rolled-back key"
+      (is (contains? result :rolled-back)))
+    (testing "tool returns v1 again after rollback to version 1"
+      (is (= "v1" (tools/call-tool "rev-tool" {}))))))
+
+(deftest rollback-tool-unknown-tool-returns-error
+  (let [result (tools/call-tool "rollback_tool" {:tool-name "no-such" :version 1})]
+    (is (contains? result :error))))
+
+;;; ---------------------------------------------------------------------------
+;;; Built-in tool: score_tool
+;;; ---------------------------------------------------------------------------
+
+(deftest score-tool-truthy-expression-scores-one
+  (let [result (tools/call-tool "score_tool" {:test "(= 1 1)"})]
+    (testing "no error"
+      (is (not (contains? result :error))))
+    (testing ":score is 1.0"
+      (is (= 1.0 (:score result))))
+    (testing ":passed is true"
+      (is (true? (:passed result))))))
+
+(deftest score-tool-falsy-expression-scores-zero
+  (let [result (tools/call-tool "score_tool" {:test "(= 1 2)"})]
+    (is (= 0.0 (:score result)))
+    (is (false? (:passed result)))))
+
+(deftest score-tool-numeric-expression-clamped
+  (let [result (tools/call-tool "score_tool" {:test "0.75"})]
+    (is (= 0.75 (:score result)))
+    (is (true? (:passed result)))))
+
+(deftest score-tool-exception-scores-zero
+  (let [result (tools/call-tool "score_tool" {:test "(/ 1 0)"})]
+    (is (= 0.0 (:score result)))
+    (is (false? (:passed result)))
+    (is (contains? result :error))))
+
+;;; ---------------------------------------------------------------------------
+;;; Built-in tools: remember / recall / forget
+;;; ---------------------------------------------------------------------------
+
+(deftest memory-round-trip-via-tools
+  (let [rem-result (tools/call-tool "remember" {:key "greeting" :value "hello"})]
+    (testing "remember returns :remembered"
+      (is (= "greeting" (:remembered rem-result)))))
+  (let [rec-result (tools/call-tool "recall" {:key "greeting"})]
+    (testing "recall returns stored value"
+      (is (= "hello" (:value rec-result)))))
+  (let [forget-result (tools/call-tool "forget" {:key "greeting"})]
+    (testing "forget returns :forgotten"
+      (is (= "greeting" (:forgotten forget-result)))))
+  (let [after-forget (tools/call-tool "recall" {:key "greeting"})]
+    (testing "recall after forget returns :found false"
+      (is (false? (:found after-forget))))))
+
+;;; ---------------------------------------------------------------------------
+;;; Built-in tools: create_plan / update_step / get_plan
+;;; ---------------------------------------------------------------------------
+
+(deftest plan-round-trip-via-tools
+  (let [steps   [{:id "s1" :description "first step"}
+                 {:id "s2" :description "second step" :depends-on ["s1"]}]
+        created (tools/call-tool "create_plan" {:goal "test goal" :steps steps})]
+    (testing "create_plan returns :id"
+      (is (string? (:id created))))
+
+    (let [plan-id (:id created)]
+      (let [updated (tools/call-tool "update_step"
+                                     {:plan-id plan-id :step-id "s1" :status "done"})]
+        (testing "update_step returns updated plan"
+          (is (not (contains? updated :error)))))
+
+      (let [fetched (tools/call-tool "get_plan" {:plan-id plan-id})]
+        (testing "get_plan retrieves stored plan"
+          (is (= "test goal" (:goal fetched))))))))
