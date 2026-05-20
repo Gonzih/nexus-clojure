@@ -1,41 +1,41 @@
-# PLAN — Self-Modifying Clojure Harness Scaffold
+# Plan: Add tests to nexus-clojure
 
 ## Task restatement
-Build a JVM Clojure project that is both an nREPL server (port 7888) and an MCP stdio server. The system exposes a tool registry (atom of `{name → {:description fn :handler fn ...}}`). Tools can rewrite the registry at runtime — including replacing other tools — without any restart. This is the computational implementation of an autopoietic agent harness.
+Add unit tests (tools, self_modify, mcp) and an integration test to the existing
+Clojure harness. Wire everything up via a `:test` alias in deps.edn so
+`clj -M:test` runs the suite.
 
-## Approach evaluation
+## Approaches considered
 
-### Option A: Atom-only registry (flat)
-- Tool handlers stored directly in atom: `{name → {:handler fn ...}}`
-- `modify-tool!` → `swap!` the atom to replace the handler fn
-- Pros: simple, matches the spec exactly, no Var indirection
-- Cons: can't use `alter-var-root` (no Vars), but swap! on atom has CAS semantics so thread safety is fine
-- **This is the approach I'm taking.**
+### A. Standard clojure.test + cognitect/test-runner (chosen)
+- Industry standard, no extra deps, trivial CI integration
+- Matches the exact tooling in the task spec
+- Trade-off: test-runner pulled via git SHA (no Maven), first run fetches it
 
-### Option B: Var-based registry
-- Each tool is a real Clojure Var; `alter-var-root` for atomic replacement
-- Pros: REPL introspection (`source`, `arglists`) works natively; thesis recommends this
-- Cons: more complex — need `create-ns`/`intern` to create vars dynamically; harder to scaffold cleanly
-- Skip for scaffold; mentioned in DESIGN.md as the production evolution path
+### B. Kaocha
+- Richer output, watch mode, parallel execution
+- Over-engineered for a small harness; adds a `tests.edn` config file to maintain
 
-### Option C: Hybrid — atom for metadata, vars for implementation
-- Pros: best of both worlds
-- Cons: most complex; two sources of truth to keep in sync
-- Skip for scaffold phase
+### C. Midje
+- Fluent DSL, good for narrative tests
+- Incompatible style; adds a dependency not in the existing project
 
-## Files to create
-- `deps.edn` — Clojure 1.12, nrepl 1.3, cheshire, core.async, http-kit
-- `src/nexus/tools.clj` — tool registry atom + register-tool! + call-tool
-- `src/nexus/self_modify.clj` — modify-tool!, add-tool!, inspect-tool, rollback-tool!
-- `src/nexus/repl.clj` — nREPL server with governance middleware
-- `src/nexus/mcp.clj` — MCP stdio JSON-RPC 2.0 handler
-- `src/nexus/core.clj` — entry point, starts nREPL + MCP, registers initial tools
-- `DESIGN.md` — architecture document
+## Approach taken: A
+
+## Files to touch
+| File | Action |
+|------|--------|
+| `deps.edn` | Add `:test` alias (fix broken snippet — single :extra-deps with both deps) |
+| `test/nexus/tools_test.clj` | New — unit tests for tool registry |
+| `test/nexus/self_modify_test.clj` | New — unit tests for hot-swap |
+| `test/nexus/mcp_test.clj` | New — unit tests for JSON-RPC dispatch |
+| `test/nexus/integration_test.clj` | New — end-to-end self-improvement loop |
 
 ## Risks and unknowns
-- nREPL 1.3 middleware API: `set-descriptor!` + `default-handler` — need correct var-passing convention
-- `nrepl.misc/response-for` status format: string sets `#{"error" "done"}` vs keyword sets
-- MCP stdio framing: newline-delimited JSON (confirmed — not Content-Length like LSP)
-- `cheshire/parse-string` vs `json/parse-string` naming — use cheshire consistently
-- `clojure.walk/keywordize-keys` needed to convert MCP JSON string-keyed args → keyword args for tool handlers
-- `defonce` in tools.clj is critical for reload safety — state must survive `(require :reload)`
+- `handle` and `dispatch` in mcp.clj are `defn-` (private). Access via `#'nexus.mcp/dispatch`.
+- `defonce` atoms survive reloads: each test must `reset!` atoms to isolate state.
+- Task spec says "register same name twice increments version" but `register-tool!` always
+  sets `:version 0`. Will test actual behaviour (handler replacement). `modify-tool!` is
+  what increments versions.
+- nREPL start in integration test: find a free OS port dynamically to avoid conflicts.
+- cognitect/test-runner fetched by git SHA — requires network on first run.
